@@ -3,7 +3,7 @@
 把服务器上的一个目录设为根目录，通过浏览器管理其中文件。单二进制部署：
 后端 Go + [Chi](https://github.com/go-chi/chi) 路由框架，前端是内嵌进二进制的
 现代化单页应用（无 CDN、无外部请求、无需构建前端）。只有一个管理员账号，
-没有注册功能；未认证访问返回 **403 页面**（该页即登录页）。
+没有注册功能；未认证访问返回登录页。
 
 ## 功能
 
@@ -34,6 +34,14 @@
 快捷键：`Ctrl+K` 搜索、`F2` 重命名、`Ctrl+X/C/V` 剪切/复制/粘贴、
 `Ctrl+A` 全选、`Delete` 删除、`Enter` 打开、`Esc` 关闭弹窗/取消选择。
 搜索框输入即筛选当前目录，按回车从当前目录向下递归搜索。
+
+<p align="center">
+  <img src="./assets/p1.png" alt="Login Page" width="900" />
+</p>
+
+<p align="center">
+  <img src="./assets/p2.png" alt="File Manager Page" width="900" />
+</p>
 
 ## 快速开始
 
