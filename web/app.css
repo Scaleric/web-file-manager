@@ -44,7 +44,7 @@ svg.ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-wid
 }
 .login-logo svg.ic{width:32px;height:32px}
 .login-card h1{font-size:21px;margin:0 0 4px;letter-spacing:.02em}
-.login-403{
+.login-badge{
   display:inline-block;margin:8px 0 20px;padding:3px 12px;border-radius:999px;font-size:12px;font-weight:600;
   color:var(--warn);background:var(--warn-soft);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);
 }

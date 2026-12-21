@@ -122,7 +122,7 @@ function renderLogin(){
     <div class="login-card">
       <div class="login-logo">${icon("folder")}</div>
       <h1>文件管理</h1>
-      <span class="login-403">403 · 未认证，请登录</span>
+      <span class="login-badge">未认证，请登录</span>
       <form class="login-form" id="login-form">
         <div class="login-error" id="login-error"></div>
         <div class="field"><label for="login-user">用户名</label>

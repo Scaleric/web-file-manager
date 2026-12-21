@@ -142,8 +142,8 @@ func TestAuthAndBasePath(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unauthenticated index = %d, want 403", resp.StatusCode)
 	}
-	if !strings.Contains(string(body), "403") {
-		t.Fatal("403 page should say so")
+	if !strings.Contains(string(body), "未认证") || strings.Contains(string(body), "403 ·") {
+		t.Fatal("login page should say 未认证 without showing a status code")
 	}
 
 	resp, _ = env.json("GET", "/custom_path/api/list?path=.", nil, false)

@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "1.0.3"
+const version = "1.0.4"
 
 // Config is the local JSON configuration file. Only one administrator is
 // supported, by design: there is no registration and no user database.
