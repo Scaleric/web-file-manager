@@ -1,5 +1,5 @@
-VERSION ?= 1.0.0
-LDFLAGS := -s -w
+VERSION ?= 1.0.5
+LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build test vet dist clean
 build:

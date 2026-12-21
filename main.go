@@ -24,7 +24,8 @@ import (
 	"time"
 )
 
-const version = "1.0.5"
+// version is injected at release build time via -ldflags -X.
+var version = "1.0.5"
 
 // Config is the local JSON configuration file. Only one administrator is
 // supported, by design: there is no registration and no user database.
