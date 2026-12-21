@@ -607,3 +607,42 @@ func TestTraversalAndSymlinkEscape(t *testing.T) {
 		t.Fatal("symlink target was harmed")
 	}
 }
+
+func TestClientIPBehindProxy(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.TrustProxy = true
+	a := newApp(&cfg)
+	mk := func(xff, xReal string) *http.Request {
+		r := httptest.NewRequest("POST", "/custom_path/api/login", nil)
+		r.RemoteAddr = "127.0.0.1:54321"
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		if xReal != "" {
+			r.Header.Set("X-Real-IP", xReal)
+		}
+		return r
+	}
+	// Attacker-supplied first XFF entry must be ignored; the last entry is
+	// the one our proxy appended. Rotating the first entry must not change
+	// the rate-limit key.
+	if got := a.clientIP(mk("1.1.1.1, 203.0.113.9", "")); got != "203.0.113.9" {
+		t.Fatalf("spoofed XFF: got %q, want 203.0.113.9", got)
+	}
+	if got := a.clientIP(mk("2.2.2.2, 203.0.113.9", "")); got != "203.0.113.9" {
+		t.Fatalf("rotated spoofed XFF: got %q, want 203.0.113.9", got)
+	}
+	// X-Real-IP (overwritten by Nginx) wins over XFF.
+	if got := a.clientIP(mk("1.1.1.1, 203.0.113.9", "198.51.100.7")); got != "198.51.100.7" {
+		t.Fatalf("X-Real-IP: got %q, want 198.51.100.7", got)
+	}
+	// Garbage headers fall back to the TCP peer, never to a spoofed value.
+	if got := a.clientIP(mk("1.1.1.1, not-an-ip", "also-bad")); got != "127.0.0.1" {
+		t.Fatalf("garbage headers: got %q, want 127.0.0.1", got)
+	}
+	// Without trust_proxy, forwarding headers are ignored entirely.
+	cfg.TrustProxy = false
+	if got := a.clientIP(mk("203.0.113.9", "198.51.100.7")); got != "127.0.0.1" {
+		t.Fatalf("trust_proxy off: got %q, want 127.0.0.1", got)
+	}
+}

@@ -67,7 +67,7 @@
 | `admin.username` | — | 管理员用户名（必填） |
 | `admin.password` | — | 管理员密码明文（与 `password_hash` 二选一） |
 | `admin.password_hash` | — | PBKDF2 哈希，见下。配置了它就忽略明文字段 |
-| `trust_proxy` | `false` | 在 Nginx 等反向代理后面设为 `true`，才信任 `X-Forwarded-For/Proto` |
+| `trust_proxy` | `false` | 在 Nginx 等反向代理后面设为 `true`，才信任代理写入的 `X-Real-IP` / `X-Forwarded-Proto`（客户端 IP 取 `X-Real-IP`，没有时取 `X-Forwarded-For` 的最后一项，即代理追加的那项；客户端自带的前面几项可伪造，不予采信） |
 | `cookie_secure` | `auto` | `auto`（HTTPS 时加 Secure）/ `always` / `never` |
 | `session_ttl_hours` | `12` | 登录会话有效期（小时） |
 | `max_upload_bytes` | `0`（不限） | 单次上传请求总大小上限 |
@@ -120,7 +120,8 @@ journalctl -u web-file-manager -f
 - 解压做 zip-slip 防护，跳过链接/设备等特殊条目，并有总大小与条目数上限。
 - 上传/编辑/解压/打包都先写同目录临时文件再原子改名，断线不留残缺文件。
 - 未认证：页面与 API 均返回 403；前缀外返回 404；登录限速
-  （同一 IP+用户名 5 分钟内失败 10 次锁定 5 分钟）。
+  （同一 IP+用户名 5 分钟内失败 10 次锁定 5 分钟；IP 取自代理覆盖写入的
+  `X-Real-IP`，伪造 `X-Forwarded-For` 不能绕过限速）。
 - 预览响应带 `nosniff`；HTML/SVG 类文件直接打开时带 CSP sandbox，
   不能借预览在本站源下执行脚本。
 - 会话只存内存，重启即失效；Cookie 限定在 `base_path` 下。

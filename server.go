@@ -148,8 +148,21 @@ func (a *app) requestLogger(next http.Handler) http.Handler {
 
 func (a *app) clientIP(r *http.Request) string {
 	if a.cfg.TrustProxy {
+		// The example Nginx config overwrites X-Real-IP with $remote_addr,
+		// so a client cannot spoof it. Prefer it.
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != nil {
+			return ip.String()
+		}
+		// Otherwise take the LAST X-Forwarded-For entry: that is the one
+		// appended by our own reverse proxy ($proxy_add_x_forwarded_for).
+		// Earlier entries are client-supplied and spoofable; trusting the
+		// first one would let an attacker rotate fake IPs to bypass the
+		// login rate limit.
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			return strings.TrimSpace(strings.Split(xff, ",")[0])
+			parts := strings.Split(xff, ",")
+			if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+				return ip.String()
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -373,6 +386,15 @@ func (a *app) recordLoginFailure(key string) {
 		a.attempts[key] = att
 	}
 	att.failures++
+	// Bound the map: expired, unlocked entries are useless. Only sweep
+	// once it grows, so the common path stays O(1).
+	if len(a.attempts) > 1024 {
+		for k, v := range a.attempts {
+			if now.Sub(v.windowAt) > 5*time.Minute && !now.Before(v.lockedTo) {
+				delete(a.attempts, k)
+			}
+		}
+	}
 	if att.failures >= 10 {
 		att.lockedTo = now.Add(5 * time.Minute)
 		att.failures = 0
