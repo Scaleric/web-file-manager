@@ -144,3 +144,7 @@ journalctl -u web-file-manager -f
 go test ./...     # 含认证、上传目录树、打包/解压、zip-slip、符号链接逃逸等测试
 make dist         # 交叉编译 linux/amd64、linux/arm64、windows/amd64、darwin/arm64
 ```
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0-only）发布。
