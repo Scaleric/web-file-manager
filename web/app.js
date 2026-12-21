@@ -18,6 +18,7 @@ const ICONS = {
   download:'<path d="M12 4v12m0 0 4-4m-4 4-4-4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   trash:'<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 7"/><path d="M10 11v6M14 11v6"/>',
   edit:'<path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4z"/>',
+  rename:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9v6M8 9h4M8 15h4M15.5 9.5h3M15.5 14.5h3"/>',
   eye:'<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
   folderPlus:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/>',
@@ -400,7 +401,7 @@ function rowActionsHTML(e){
   if(!e.is_dir && e.kind==="archive")
     btns.push(`<button class="icon-btn hide-sm" data-entry-action="extract" title="在线解压">${icon("extract")}</button>`);
   btns.push(`<button class="icon-btn hide-sm" data-entry-action="download" title="${e.is_dir?"打包为 zip 下载":"下载"}">${icon("download")}</button>`);
-  btns.push(`<button class="icon-btn hide-sm" data-entry-action="rename" title="重命名 (F2)">${icon("edit")}</button>`);
+  btns.push(`<button class="icon-btn hide-sm" data-entry-action="rename" title="重命名 (F2)">${icon("rename")}</button>`);
   btns.push(`<button class="icon-btn" data-entry-action="menu" title="更多操作">${icon("more")}</button>`);
   return `<span class="row-actions">${btns.join("")}</span>`;
 }
@@ -614,7 +615,7 @@ function showContextMenu(x,y,e){
     if(!e.is_dir&&e.kind==="archive") items.push(["extract","在线解压…","extract"]);
     items.push(["download",e.is_dir?"打包为 zip 下载":"下载","download"]);
     items.push(["-"]);
-    items.push(["rename","重命名","edit"]);
+    items.push(["rename","重命名","rename"]);
     items.push(["duplicate","创建副本","copy"]);
   }else{
     items.push(["download-selected",`打包下载 ${state.selected.size} 项`,"download"]);
