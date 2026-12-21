@@ -122,7 +122,6 @@ function renderLogin(){
     <div class="login-card">
       <div class="login-logo">${icon("folder")}</div>
       <h1>文件管理</h1>
-      <p class="login-sub">根目录 <b>${esc(CFG.rootName)}</b> · 仅管理员可访问</p>
       <span class="login-403">403 · 未认证，请登录</span>
       <form class="login-form" id="login-form">
         <div class="login-error" id="login-error"></div>
@@ -132,7 +131,6 @@ function renderLogin(){
           <input id="login-pass" type="password" autocomplete="current-password" required></div>
         <button class="btn primary block" type="submit" id="login-btn">${icon("lock")} 登录</button>
       </form>
-      <div class="login-foot">无注册功能 · 管理员账号在服务器本地配置文件中设置</div>
     </div>
   </div>`;
   $("#login-form").addEventListener("submit",async e=>{

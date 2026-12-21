@@ -44,7 +44,6 @@ svg.ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-wid
 }
 .login-logo svg.ic{width:32px;height:32px}
 .login-card h1{font-size:21px;margin:0 0 4px;letter-spacing:.02em}
-.login-sub{color:var(--muted);margin:0 0 6px;font-size:13px}
 .login-403{
   display:inline-block;margin:8px 0 20px;padding:3px 12px;border-radius:999px;font-size:12px;font-weight:600;
   color:var(--warn);background:var(--warn-soft);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);
@@ -60,7 +59,6 @@ svg.ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-wid
 }
 .login-error{display:none;padding:10px 12px;border-radius:var(--radius-sm);background:var(--danger-soft);color:var(--danger);font-size:13px}
 .login-error.show{display:block}
-.login-foot{margin-top:20px;color:var(--faint);font-size:12px}
 
 /* ---------- buttons ---------- */
 .btn{
