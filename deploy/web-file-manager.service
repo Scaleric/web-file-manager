@@ -1,0 +1,28 @@
+[Unit]
+Description=Web file manager
+After=network.target
+
+[Service]
+Type=simple
+# 建议用专用低权限用户运行，并确保它对 root_dir 有读写权限：
+#   sudo useradd --system --home /srv/files --shell /usr/sbin/nologin filemanager
+#   sudo chown -R filemanager:filemanager /srv/files
+User=filemanager
+Group=filemanager
+ExecStart=/usr/local/bin/web-file-manager -config /etc/web-file-manager/config.json
+Restart=on-failure
+RestartSec=3
+
+# 加固：进程只能写 root_dir（改成你 config.json 里的 root_dir）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/files
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

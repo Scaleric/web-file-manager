@@ -1,0 +1,16 @@
+{
+  "listen": "127.0.0.1:8080",
+  "root_dir": "/srv/files",
+  "base_path": "/custom_path",
+  "trust_proxy": false,
+  "cookie_secure": "auto",
+  "session_ttl_hours": 12,
+  "max_upload_bytes": 0,
+  "max_edit_bytes": 5242880,
+  "max_extract_bytes": 21474836480,
+  "max_extract_files": 20000,
+  "admin": {
+    "username": "admin",
+    "password": "change-me-please"
+  }
+}

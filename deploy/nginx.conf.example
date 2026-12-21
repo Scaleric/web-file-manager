@@ -1,0 +1,33 @@
+# 把下面这段放进你现有域名的 server { } 块里。
+# 前提：web-file-manager 的 config.json 里 base_path="/custom_path"、
+# listen="127.0.0.1:8080"、trust_proxy=true。
+# proxy_pass 后面不要加 URI（不要写成 http://127.0.0.1:8080/），
+# 这样 /custom_path 前缀会原样传给程序，由程序自己处理。
+# 想换前缀：同时改这里的 location 和 config.json 的 base_path。
+
+location = /custom_path {
+    # 关键：关掉绝对重定向，否则 Nginx 会把相对跳转补全成
+    # https://域名:端口/custom_path/，把端口带出来。
+    absolute_redirect off;
+    return 301 /custom_path/;
+}
+
+location /custom_path/ {
+    # 同上：后端返回的相对 Location 不要被 Nginx 补上端口。
+    absolute_redirect off;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # 大文件上传：按需调整，0 表示不限（仍受磁盘空间约束）
+    client_max_body_size 0;
+    # 上传/打包下载/解压都可能很久
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    # 打包下载是流式输出，不要在 Nginx 里攒满再发
+    proxy_buffering off;
+    proxy_request_buffering off;
+}
