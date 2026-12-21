@@ -1,0 +1,43 @@
+name: Release
+
+# Push a tag like v1.0.6 and this workflow tests, cross-compiles the
+# four platform binaries, and publishes them as a GitHub Release.
+# Do not create the Release manually first: gh release create below
+# would fail because the Release already exists.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: cross-compile
+        run: make dist VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/web-file-manager-linux-amd64 \
+            dist/web-file-manager-linux-arm64 \
+            dist/web-file-manager-windows-amd64.exe \
+            dist/web-file-manager-darwin-arm64 \
+            dist/SHA256SUMS \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
