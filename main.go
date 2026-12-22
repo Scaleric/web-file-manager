@@ -25,7 +25,7 @@ import (
 )
 
 // version is injected at release build time via -ldflags -X.
-var version = "1.0.5"
+var version = "1.0.6"
 
 // Config is the local JSON configuration file. Only one administrator is
 // supported, by design: there is no registration and no user database.
@@ -109,6 +109,11 @@ func (c *Config) validate() error {
 	}
 	if c.Admin.Password == "" && c.Admin.PasswordHash == "" {
 		return errors.New("admin.password 或 admin.password_hash 至少配置一个")
+	}
+	if c.Admin.Password == "change-me-please" {
+		// The placeholder from config.example.json must never go live:
+		// it is a publicly known credential for full file access.
+		return errors.New("admin.password 仍是示例占位值 change-me-please，请改成自己的密码或改用 password_hash")
 	}
 	if c.Admin.PasswordHash != "" {
 		if _, _, _, err := parsePasswordHash(c.Admin.PasswordHash); err != nil {

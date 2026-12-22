@@ -123,12 +123,12 @@ function renderLogin(){
       <div class="login-logo">${icon("folder")}</div>
       <h1>文件管理</h1>
       <span class="login-badge">未认证，请登录</span>
-      <form class="login-form" id="login-form">
+      <form class="login-form" id="login-form" method="post">
         <div class="login-error" id="login-error"></div>
         <div class="field"><label for="login-user">用户名</label>
-          <input id="login-user" autocomplete="username" required autofocus></div>
+          <input id="login-user" name="username" autocomplete="username" required autofocus></div>
         <div class="field"><label for="login-pass">密码</label>
-          <input id="login-pass" type="password" autocomplete="current-password" required></div>
+          <input id="login-pass" name="password" type="password" autocomplete="current-password" required></div>
         <button class="btn primary block" type="submit" id="login-btn">${icon("lock")} 登录</button>
       </form>
     </div>
@@ -140,6 +140,13 @@ function renderLogin(){
     try{
       await api("/api/login",{method:"POST",body:{
         username:$("#login-user").value.trim(), password:$("#login-pass").value}});
+      // SPA fetch login gives Chrome no form navigation to hang its
+      // save-password prompt on; ask explicitly via Credential
+      // Management (secure contexts only, silently skipped elsewhere).
+      try{
+        if(window.PasswordCredential && navigator.credentials)
+          await navigator.credentials.store(new PasswordCredential($("#login-form")));
+      }catch(_){/* user declined or unsupported: just continue */}
       location.reload();
     }catch(ex){
       err.textContent=ex.message; err.classList.add("show"); btn.disabled=false;
@@ -913,7 +920,7 @@ async function extractEntry(e){
         overwrite:$("input[name=extract-overwrite]:checked",m.el).value}});
       const s=data.stats;
       m.close();
-      toast(`解压完成：${s.files} 个文件、${s.dirs} 个文件夹（${formatBytes(s.bytes)}）${s.skipped.length?`，跳过 ${s.skipped.length} 项`:""}`);
+      toast(`解压完成：${s.files} 个文件、${s.dirs} 个文件夹（${formatBytes(s.bytes)}）${(s.skipped_total||s.skipped.length)?`，跳过 ${s.skipped_total||s.skipped.length} 项`:""}`);
       if(s.dest&&s.dest!==state.path) navigate(s.dest); else refresh();
     }catch(ex){ toast(ex.message,"err"); btn.disabled=false; btn.innerHTML=`${icon("extract")} 开始解压`; }
   });

@@ -31,6 +31,7 @@ type session struct {
 
 type loginAttempt struct {
 	failures int
+	inflight int // password checks currently running for this key
 	windowAt time.Time
 	lockedTo time.Time
 }
@@ -41,6 +42,10 @@ type app struct {
 	mu       sync.Mutex
 	sessions map[string]*session // sha256(token) hex -> session
 	attempts map[string]*loginAttempt
+	// loginSem bounds concurrent password verification. PBKDF2 is
+	// deliberately expensive; without a cap, unauthenticated requests
+	// can pin every CPU core just by asking to log in.
+	loginSem chan struct{}
 }
 
 func newApp(cfg *Config) *app {
@@ -48,6 +53,7 @@ func newApp(cfg *Config) *app {
 		cfg:      cfg,
 		sessions: make(map[string]*session),
 		attempts: make(map[string]*loginAttempt),
+		loginSem: make(chan struct{}, 4),
 	}
 }
 
@@ -289,10 +295,16 @@ func (a *app) requireAuth(next http.Handler) http.Handler {
 
 func (a *app) checkCSRF(r *http.Request, sess *session) bool {
 	got := r.Header.Get("X-CSRF-Token")
-	if got == "" {
+	if got == "" && strings.HasSuffix(r.URL.Path, "/api/download-zip") &&
+		strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 		// The zip-download form posts as a plain HTML form (so the browser
-		// streams the download to disk instead of buffering a blob).
-		got = r.FormValue("csrf_token")
+		// streams the download to disk instead of buffering a blob). Only
+		// the POST body is consulted, never the query string: a token in
+		// a URL ends up in proxy logs and browser history. FormValue
+		// would also parse multipart bodies, so it is not used here.
+		if err := r.ParseForm(); err == nil {
+			got = r.PostForm.Get("csrf_token")
+		}
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(sess.csrf)) == 1
 }
@@ -308,21 +320,40 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	key := a.clientIP(r) + "|" + req.Username
-	if wait := a.loginLockWait(key); wait > 0 {
+	if len(req.Username) > 256 || len(req.Password) > 4096 {
+		writeJSONError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	// Bound concurrent password verification (see loginSem). Reject
+	// rather than queue: an unbounded queue is its own DoS.
+	select {
+	case a.loginSem <- struct{}{}:
+		defer func() { <-a.loginSem }()
+	default:
+		writeJSONError(w, http.StatusTooManyRequests, "登录请求过多，请稍后再试")
+		return
+	}
+	// Rate-limit bucket: the admin username gets its own bucket per IP;
+	// every other username shares one bucket per IP, so rotating fake
+	// usernames cannot grow the attempts map or lock the admin out.
+	bucket := "other"
+	if req.Username == a.cfg.Admin.Username {
+		bucket = "admin"
+	}
+	key, wait, ok := a.beginLoginAttempt(a.clientIP(r) + "|" + bucket)
+	if !ok {
 		writeJSONError(w, http.StatusTooManyRequests,
 			fmt.Sprintf("登录失败次数过多，请 %d 秒后再试", int(wait.Seconds())+1))
 		return
 	}
 	userOK := subtle.ConstantTimeCompare([]byte(req.Username), []byte(a.cfg.Admin.Username)) == 1
 	passOK := a.cfg.Admin.checkPassword(req.Password)
+	a.finishLoginAttempt(key, userOK && passOK)
 	if !userOK || !passOK {
-		a.recordLoginFailure(key)
 		slog.Warn("登录失败", "username", req.Username, "ip", a.clientIP(r))
 		writeJSONError(w, http.StatusForbidden, "用户名或密码错误")
 		return
 	}
-	a.clearLoginFailures(key)
 
 	token, err := randomToken()
 	if err != nil {
@@ -365,47 +396,92 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": req.Username})
 }
 
-func (a *app) loginLockWait(key string) time.Duration {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if att, ok := a.attempts[key]; ok {
-		if wait := time.Until(att.lockedTo); wait > 0 {
-			return wait
-		}
-	}
-	return 0
-}
-
-func (a *app) recordLoginFailure(key string) {
+// beginLoginAttempt atomically reserves one failure slot for key before
+// the (expensive) password check runs. Checking the lock first and only
+// recording the failure afterwards would let a concurrent burst all pass
+// the check before any failure is recorded, bypassing the limit entirely
+// under PBKDF2. The returned key is the effective bucket (it differs from
+// the input only when the attempts map is full and the shared overflow
+// bucket is used); pass it to finishLoginAttempt.
+func (a *app) beginLoginAttempt(key string) (string, time.Duration, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
 	att, ok := a.attempts[key]
-	if !ok || now.Sub(att.windowAt) > 5*time.Minute {
-		att = &loginAttempt{windowAt: now}
-		a.attempts[key] = att
+	if ok && att.inflight == 0 && now.Sub(att.windowAt) > 5*time.Minute && !now.Before(att.lockedTo) {
+		delete(a.attempts, key)
+		ok = false
 	}
-	att.failures++
-	// Bound the map: expired, unlocked entries are useless. Only sweep
-	// once it grows, so the common path stays O(1).
-	if len(a.attempts) > 1024 {
-		for k, v := range a.attempts {
-			if now.Sub(v.windowAt) > 5*time.Minute && !now.Before(v.lockedTo) {
-				delete(a.attempts, k)
+	if !ok {
+		if len(a.attempts) >= 4096 {
+			for k, v := range a.attempts {
+				if v.inflight == 0 && now.Sub(v.windowAt) > 5*time.Minute && !now.Before(v.lockedTo) {
+					delete(a.attempts, k)
+				}
 			}
 		}
+		if len(a.attempts) >= 4096 {
+			key = "overflow"
+			att, ok = a.attempts[key]
+		}
+		if !ok {
+			att = &loginAttempt{windowAt: now}
+			a.attempts[key] = att
+		}
 	}
+	if wait := time.Until(att.lockedTo); wait > 0 {
+		return key, wait, false
+	}
+	if att.failures+att.inflight >= 10 {
+		// Ten checks already failed or are in flight in this window.
+		// In-flight ones resolve in well under a second; ask for a
+		// short retry rather than the full lock duration.
+		return key, time.Second, false
+	}
+	att.inflight++
+	return key, 0, true
+}
+
+func (a *app) finishLoginAttempt(key string, success bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	att, ok := a.attempts[key]
+	if !ok {
+		return
+	}
+	if att.inflight > 0 {
+		att.inflight--
+	}
+	now := time.Now()
+	if success {
+		if att.inflight == 0 {
+			delete(a.attempts, key)
+		} else {
+			att.failures = 0
+			att.lockedTo = time.Time{}
+			att.windowAt = now
+		}
+		return
+	}
+	if now.Sub(att.windowAt) > 5*time.Minute && !now.Before(att.lockedTo) {
+		att.failures = 0
+		att.windowAt = now
+	}
+	att.failures++
 	if att.failures >= 10 {
 		att.lockedTo = now.Add(5 * time.Minute)
 		att.failures = 0
 		att.windowAt = now
 	}
-}
-
-func (a *app) clearLoginFailures(key string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.attempts, key)
+	// Bound the map: expired, unlocked, idle entries are useless. Only
+	// sweep once it grows, so the common path stays O(1).
+	if len(a.attempts) > 1024 {
+		for k, v := range a.attempts {
+			if v.inflight == 0 && now.Sub(v.windowAt) > 5*time.Minute && !now.Before(v.lockedTo) {
+				delete(a.attempts, k)
+			}
+		}
+	}
 }
 
 func (a *app) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -448,6 +524,13 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) error {
+	// Require a JSON content type so cross-site "simple requests"
+	// (text/plain form posts, which skip CORS preflight) cannot reach
+	// these handlers at all. This closes login CSRF as a side effect.
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+	if mediaType != "application/json" {
+		return fmt.Errorf("Content-Type 必须是 application/json")
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()

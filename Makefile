@@ -1,4 +1,4 @@
-VERSION ?= 1.0.5
+VERSION ?= 1.0.6
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build test vet dist clean
@@ -13,6 +13,7 @@ vet:
 
 dist:
 	mkdir -p dist
+	rm -f dist/web-file-manager-* dist/SHA256SUMS
 	GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/web-file-manager-linux-amd64 .
 	GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/web-file-manager-linux-arm64 .
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/web-file-manager-windows-amd64.exe .

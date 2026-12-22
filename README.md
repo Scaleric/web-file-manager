@@ -75,7 +75,7 @@
 | `admin.username` | — | 管理员用户名（必填） |
 | `admin.password` | — | 管理员密码明文（与 `password_hash` 二选一） |
 | `admin.password_hash` | — | PBKDF2 哈希，见下。配置了它就忽略明文字段 |
-| `trust_proxy` | `false` | 在 Nginx 等反向代理后面设为 `true`，才信任代理写入的 `X-Real-IP` / `X-Forwarded-Proto`（客户端 IP 取 `X-Real-IP`，没有时取 `X-Forwarded-For` 的最后一项，即代理追加的那项；客户端自带的前面几项可伪造，不予采信） |
+| `trust_proxy` | `false` | 在 Nginx 等反向代理后面设为 `true`，才信任代理写入的 `X-Real-IP` / `X-Forwarded-Proto`（客户端 IP 取 `X-Real-IP`，没有时取 `X-Forwarded-For` 的最后一项，即代理追加的那项；客户端自带的前面几项可伪造，不予采信）。**设为 `true` 时 `listen` 必须保持回环**，否则任何人都能直连后端伪造这些头绕过登录限速 |
 | `cookie_secure` | `auto` | `auto`（HTTPS 时加 Secure）/ `always` / `never` |
 | `session_ttl_hours` | `12` | 登录会话有效期（小时） |
 | `max_upload_bytes` | `0`（不限） | 单次上传请求总大小上限 |
@@ -87,7 +87,7 @@
 密码哈希（避免明文落盘；密码从 stdin 读，不进 shell 历史）：
 
 ```bash
-printf '%s' '你的密码' | ./web-file-manager hash-password
+read -rsp '密码: ' PW; printf '%s' "$PW" | ./web-file-manager hash-password; unset PW
 # 把输出填到 config.json 的 admin.password_hash，并删掉 admin.password
 ```
 
@@ -113,6 +113,10 @@ printf '%s' '你的密码' | ./web-file-manager hash-password
 `ProtectSystem=strict`、只可写 `root_dir`）。按注释创建用户、改路径后：
 
 ```bash
+# 从 Release 下载时先校验完整性（SHA256SUMS 与二进制同目录）
+sha256sum -c SHA256SUMS --ignore-missing
+sudo useradd --system --home /srv/files --shell /usr/sbin/nologin filemanager
+sudo install -d -o filemanager -g filemanager /srv/files   # root_dir 需预先存在；不要放在 /home 下（ProtectHome）
 sudo install -m 0755 web-file-manager-linux-amd64 /usr/local/bin/web-file-manager
 sudo install -d -m 0755 /etc/web-file-manager
 sudo install -m 0600 -o filemanager -g filemanager config.json /etc/web-file-manager/config.json
@@ -128,8 +132,10 @@ journalctl -u web-file-manager -f
 - 解压做 zip-slip 防护，跳过链接/设备等特殊条目，并有总大小与条目数上限。
 - 上传/编辑/解压/打包都先写同目录临时文件再原子改名，断线不留残缺文件。
 - 未认证：页面与 API 均返回 403；前缀外返回 404；登录限速
-  （同一 IP+用户名 5 分钟内失败 10 次锁定 5 分钟；IP 取自代理覆盖写入的
-  `X-Real-IP`，伪造 `X-Forwarded-For` 不能绕过限速）。
+  （同一 IP 5 分钟内失败 10 次锁定 5 分钟，并发请求在校验密码前先
+  预占名额，并发爆发不能绕过；IP 取自代理覆盖写入的 `X-Real-IP`，
+  伪造 `X-Forwarded-For` 不能绕过限速）。示例配置的占位密码
+  `change-me-please` 会被程序拒绝启动。
 - 预览响应带 `nosniff`；HTML/SVG 类文件直接打开时带 CSP sandbox，
   不能借预览在本站源下执行脚本。
 - 会话只存内存，重启即失效；Cookie 限定在 `base_path` 下。

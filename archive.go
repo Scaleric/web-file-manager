@@ -184,11 +184,12 @@ type extractRequest struct {
 }
 
 type extractStats struct {
-	Files   int      `json:"files"`
-	Dirs    int      `json:"dirs"`
-	Skipped []string `json:"skipped"`
-	Bytes   int64    `json:"bytes"`
-	Dest    string   `json:"dest"`
+	Files        int      `json:"files"`
+	Dirs         int      `json:"dirs"`
+	Skipped      []string `json:"skipped"` // first entries only; see SkippedTotal
+	SkippedTotal int      `json:"skipped_total"`
+	Bytes        int64    `json:"bytes"`
+	Dest         string   `json:"dest"`
 }
 
 func (a *app) handleArchiveExtract(w http.ResponseWriter, r *http.Request) {
@@ -261,12 +262,29 @@ type extractor struct {
 	destAbs   string
 	overwrite string
 	stats     *extractStats
+	entries   int   // every entry seen, including skipped ones
+	discarded int64 // bytes decompressed and thrown away (skipped entries)
+}
+
+// countEntry charges one archive entry against the entry cap. Skipped
+// entries count too: a tar full of symlink entries must not grow the
+// skipped list (and the response JSON) without bound.
+func (e *extractor) countEntry() error {
+	e.entries++
+	if e.entries > e.app.cfg.MaxExtractFiles {
+		return fmt.Errorf("文件数量超过上限 %d", e.app.cfg.MaxExtractFiles)
+	}
+	return nil
+}
+
+func (e *extractor) addSkipped(name string) {
+	e.stats.SkippedTotal++
+	if len(e.stats.Skipped) < 200 {
+		e.stats.Skipped = append(e.stats.Skipped, name)
+	}
 }
 
 func (e *extractor) checkLimits(addBytes int64) error {
-	if e.stats.Files+e.stats.Dirs > e.app.cfg.MaxExtractFiles {
-		return fmt.Errorf("文件数量超过上限 %d", e.app.cfg.MaxExtractFiles)
-	}
 	if e.stats.Bytes+addBytes > e.app.cfg.MaxExtractBytes {
 		return fmt.Errorf("解压后总大小超过上限 %s", formatBytes(e.app.cfg.MaxExtractBytes))
 	}
@@ -330,8 +348,16 @@ func (e *extractor) writeFile(dest string, src io.Reader, size int64, mode os.Fi
 		}
 		switch e.overwrite {
 		case "skip":
-			e.stats.Skipped = append(e.stats.Skipped, filepath.Base(dest))
-			_, _ = io.Copy(io.Discard, io.LimitReader(src, e.app.cfg.MaxExtractBytes))
+			e.addSkipped(filepath.Base(dest))
+			// Discarded data counts against a cumulative budget, not a
+			// fresh allowance per file: many duplicate entries must not
+			// decompress unbounded data in aggregate.
+			remaining := e.app.cfg.MaxExtractBytes - e.discarded
+			drained, _ := io.Copy(io.Discard, io.LimitReader(src, remaining+1))
+			e.discarded += drained
+			if drained > remaining {
+				return fmt.Errorf("解压后总大小超过上限 %s", formatBytes(e.app.cfg.MaxExtractBytes))
+			}
 			return nil
 		case "fail":
 			return fmt.Errorf("%s 已存在", filepath.Base(dest))
@@ -408,7 +434,13 @@ func (e *extractor) extractZip(abs string) error {
 		}
 	}
 	for _, f := range zr.File {
-		dest, _ := e.safeJoin(f.Name)
+		if err := e.countEntry(); err != nil {
+			return err
+		}
+		dest, err := e.safeJoin(f.Name)
+		if err != nil {
+			return err
+		}
 		mode := f.Mode()
 		if strings.HasSuffix(f.Name, "/") || mode.IsDir() {
 			if err := e.makeDir(dest); err != nil {
@@ -417,7 +449,7 @@ func (e *extractor) extractZip(abs string) error {
 			continue
 		}
 		if mode&os.ModeSymlink != 0 || !mode.IsRegular() {
-			e.stats.Skipped = append(e.stats.Skipped, f.Name+"（链接/特殊文件）")
+			e.addSkipped(f.Name + "（链接/特殊文件）")
 			continue
 		}
 		rc, err := f.Open()
@@ -447,6 +479,9 @@ func (e *extractor) extractTar(abs, format string) error {
 		if err != nil {
 			return err
 		}
+		if err := e.countEntry(); err != nil {
+			return err
+		}
 		dest, err := e.safeJoin(hdr.Name)
 		if err != nil {
 			return err
@@ -462,7 +497,15 @@ func (e *extractor) extractTar(abs, format string) error {
 			}
 		default:
 			// Symlinks, hardlinks, devices, fifos: never create them.
-			e.stats.Skipped = append(e.stats.Skipped, hdr.Name+"（链接/特殊文件）")
+			// Their payload is discarded by the tar reader on the next
+			// Next() call, so charge it to the discard budget first.
+			if hdr.Size > 0 {
+				if e.discarded+hdr.Size > e.app.cfg.MaxExtractBytes {
+					return fmt.Errorf("解压后总大小超过上限 %s", formatBytes(e.app.cfg.MaxExtractBytes))
+				}
+				e.discarded += hdr.Size
+			}
+			e.addSkipped(hdr.Name + "（链接/特殊文件）")
 		}
 	}
 }
@@ -481,6 +524,9 @@ func (e *extractor) extractGzip(abs, outName string) error {
 		return err
 	}
 	defer gz.Close()
+	if err := e.countEntry(); err != nil {
+		return err
+	}
 	dest := filepath.Join(e.destAbs, outName)
 	return e.writeFile(dest, gz, -1, 0o644, time.Time{})
 }

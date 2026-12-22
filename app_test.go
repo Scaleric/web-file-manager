@@ -10,10 +10,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,11 +30,19 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithConfig(t, nil)
+}
+
+func newTestEnvWithConfig(t *testing.T, mutate func(*Config)) *testEnv {
+	t.Helper()
 	root := t.TempDir()
 	cfg := defaultConfig()
 	cfg.RootDir = root
 	cfg.BasePath = "/custom_path"
 	cfg.Admin = Admin{Username: "admin", Password: "secret-pass"}
+	if mutate != nil {
+		mutate(&cfg)
+	}
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -644,5 +654,141 @@ func TestClientIPBehindProxy(t *testing.T) {
 	cfg.TrustProxy = false
 	if got := a.clientIP(mk("203.0.113.9", "198.51.100.7")); got != "127.0.0.1" {
 		t.Fatalf("trust_proxy off: got %q, want 127.0.0.1", got)
+	}
+}
+
+// Concurrent wrong-password bursts must not bypass the login rate limit:
+// failure slots are reserved before the expensive PBKDF2 check runs, so
+// across repeated waves at most 10 attempts are ever actually verified.
+func TestConcurrentLoginRateLimit(t *testing.T) {
+	hash, err := hashPassword("secret-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := newTestEnvWithConfig(t, func(cfg *Config) {
+		cfg.Admin = Admin{Username: "admin", PasswordHash: hash}
+	})
+	totalChecked := 0
+	for wave := 0; wave < 6; wave++ {
+		const burst = 50
+		statuses := make([]int, burst)
+		var wg sync.WaitGroup
+		for i := 0; i < burst; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				resp, err := http.Post(env.server.URL+"/custom_path/api/login",
+					"application/json",
+					strings.NewReader(`{"username":"admin","password":"wrong"}`))
+				if err != nil {
+					statuses[i] = -1
+					return
+				}
+				defer resp.Body.Close()
+				_, _ = io.Copy(io.Discard, resp.Body)
+				statuses[i] = resp.StatusCode
+			}(i)
+		}
+		wg.Wait()
+		checked := 0
+		for _, st := range statuses {
+			switch st {
+			case http.StatusForbidden:
+				checked++
+			case http.StatusTooManyRequests:
+			default:
+				t.Fatalf("unexpected login status %d", st)
+			}
+		}
+		totalChecked += checked
+		if checked == 0 {
+			break
+		}
+	}
+	if totalChecked == 0 || totalChecked > 10 {
+		t.Fatalf("verified wrong-password attempts = %d, want 1..10", totalChecked)
+	}
+}
+
+func TestPlaceholderPasswordRejected(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.RootDir = t.TempDir()
+	cfg.Admin = Admin{Username: "admin", Password: "change-me-please"}
+	if err := cfg.validate(); err == nil {
+		t.Fatal("placeholder password from config.example.json must be rejected")
+	}
+}
+
+// CSRF tokens are accepted via header only (plus the download-zip form
+// body); a token in the query string must not authorize a mutation.
+func TestCSRFQueryTokenRejected(t *testing.T) {
+	env := newTestEnv(t)
+	env.login()
+	env.writeFile("victim.txt", "keep")
+	token := env.csrf
+	env.csrf = "" // env.do would otherwise add the header
+
+	resp, _ := env.json("POST", "/custom_path/api/delete?csrf_token="+token,
+		map[string]any{"paths": []string{"victim.txt"}, "confirm": true}, true)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("query-token delete = %d, want 403", resp.StatusCode)
+	}
+	if env.readFile("victim.txt") != "keep" {
+		t.Fatal("query-token delete removed the file")
+	}
+
+	// The plain-form zip download still works with the token in the body.
+	form := url.Values{"paths": {"victim.txt"}, "csrf_token": {token}}
+	resp2 := env.do("POST", "/custom_path/api/download-zip",
+		strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", true)
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("form-token download-zip = %d, want 200", resp2.StatusCode)
+	}
+}
+
+// Skipped tar entries (symlinks etc.) count against the entry cap.
+func TestExtractTarSkippedEntriesCounted(t *testing.T) {
+	env := newTestEnvWithConfig(t, func(cfg *Config) { cfg.MaxExtractFiles = 5 })
+	env.login()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for i := 0; i < 20; i++ {
+		_ = tw.WriteHeader(&tar.Header{
+			Name: "link" + strings.Repeat("x", i), Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"})
+	}
+	_ = tw.Close()
+	env.writeFile("links.tar", buf.String())
+	resp, out := env.json("POST", "/custom_path/api/archive/extract", map[string]any{
+		"path": "links.tar", "dest_path": ".", "create_subdir": true, "overwrite": "skip"}, true)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("tar with 20 skipped entries over cap 5 = %d %v, want 400", resp.StatusCode, out)
+	}
+}
+
+// Copying/moving a directory into a symlink alias of itself must be
+// rejected by resolved-path comparison, not recurse into a/a/a/...
+func TestCopyMoveViaSymlinkAliasRejected(t *testing.T) {
+	env := newTestEnv(t)
+	env.login()
+	env.writeFile("a/f.txt", "data")
+	if err := os.Symlink("a", filepath.Join(env.root, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	resp, out := env.json("POST", "/custom_path/api/copy",
+		map[string]any{"paths": []string{"a"}, "dest_path": "link"}, true)
+	if resp.StatusCode != http.StatusOK || len(out["failures"].([]any)) != 1 {
+		t.Fatalf("alias copy = %d %v, want one failure", resp.StatusCode, out)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "a", "a")); !os.IsNotExist(err) {
+		t.Fatal("alias copy recursed into a/a")
+	}
+	resp, out = env.json("POST", "/custom_path/api/move",
+		map[string]any{"paths": []string{"a"}, "dest_path": "link"}, true)
+	if resp.StatusCode != http.StatusOK || len(out["failures"].([]any)) != 1 {
+		t.Fatalf("alias move = %d %v, want one failure", resp.StatusCode, out)
+	}
+	if env.readFile("a/f.txt") != "data" {
+		t.Fatal("alias move harmed the source")
 	}
 }

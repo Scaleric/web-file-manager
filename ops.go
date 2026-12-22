@@ -109,8 +109,25 @@ func (a *app) handleMove(w http.ResponseWriter, r *http.Request) {
 			fail(errors.New("目标位置已有同名项目"))
 			continue
 		}
+		// Lexical checks above cannot see symlink aliases: dest may
+		// resolve into the source directory itself. Compare resolved
+		// paths before touching anything.
+		if st, err := os.Stat(srcAbs); err == nil && st.IsDir() {
+			if realSrc, err := filepath.EvalSymlinks(srcAbs); err == nil &&
+				(dstAbs == realSrc || strings.HasPrefix(dstAbs, realSrc+string(filepath.Separator))) {
+				fail(errors.New("不能把目录移动到它自己里面"))
+				continue
+			}
+		}
 		if err := os.Rename(srcAbs, dstAbs); err != nil {
-			// Cross-device rename: fall back to copy + delete.
+			// Cross-device rename: fall back to copy + delete. The copy
+			// skips symlinks and cannot reproduce special files, so
+			// refuse the fallback when the tree contains any instead of
+			// silently losing them when the source is deleted.
+			if treeHasSpecial(srcAbs) {
+				fail(fmt.Errorf("移动失败且源包含符号链接/特殊文件，已保留源文件: %w", err))
+				continue
+			}
 			if cerr := copyPath(srcAbs, dstAbs); cerr != nil {
 				fail(cerr)
 				continue
@@ -147,6 +164,14 @@ func (a *app) handleCopy(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dstAbs := uniqueDest(destAbs, name)
+		// destAbs is resolved, srcAbs is resolved: a symlink alias of
+		// the source (or of an ancestor) as destination would otherwise
+		// recurse into itself, copying a/a/a/... until the disk fills.
+		if st, err := os.Stat(srcAbs); err == nil && st.IsDir() &&
+			(dstAbs == srcAbs || strings.HasPrefix(dstAbs, srcAbs+string(filepath.Separator))) {
+			failures = append(failures, map[string]string{"path": rel, "error": "不能把目录复制到它自己里面"})
+			continue
+		}
 		if err := copyPath(srcAbs, dstAbs); err != nil {
 			failures = append(failures, map[string]string{"path": rel, "error": err.Error()})
 			continue
@@ -169,6 +194,11 @@ func copyPath(src, dst string) error {
 		return errors.New("不支持复制符号链接")
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() {
+			// FIFO/device/socket: opening could block forever or
+			// produce unbounded data.
+			return errors.New("不支持复制特殊文件")
+		}
 		in, err := os.Open(src)
 		if err != nil {
 			return err
@@ -190,6 +220,9 @@ func copyPath(src, dst string) error {
 		_ = os.Chtimes(dst, st.ModTime(), st.ModTime())
 		return nil
 	}
+	if dst == src || strings.HasPrefix(dst, src+string(filepath.Separator)) {
+		return errors.New("不能把目录复制到它自己里面")
+	}
 	if err := os.Mkdir(dst, st.Mode().Perm()); err != nil {
 		return err
 	}
@@ -207,6 +240,24 @@ func copyPath(src, dst string) error {
 	}
 	_ = os.Chtimes(dst, st.ModTime(), st.ModTime())
 	return nil
+}
+
+// treeHasSpecial reports whether src or anything under it is a symlink
+// or a non-regular, non-directory file.
+func treeHasSpecial(src string) bool {
+	found := false
+	_ = filepath.WalkDir(src, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			found = true
+			return filepath.SkipAll
+		}
+		if d.Type()&os.ModeSymlink != 0 || (!d.IsDir() && !d.Type().IsRegular()) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // --- recursive search by name ---
